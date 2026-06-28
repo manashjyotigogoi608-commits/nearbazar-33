@@ -1,0 +1,1415 @@
+#!/bin/bash
+# NearShop Part 1 - Complete Setup Script
+# Run this to create all files
+
+echo "🚀 Setting up NearShop Part 1..."
+
+# Create directory structure
+mkdir -p client/src/{pages,components/{layout,home,search,product,shop,ui,location,cart,dashboard},hooks,store,lib,types,styles}
+mkdir -p server/{config,middleware,routes,services,cron,db}
+
+# ============================================
+# ROOT PACKAGE.JSON
+# ============================================
+cat > package.json << 'EOF'
+{
+  "name": "nearshop",
+  "version": "2.0.0",
+  "scripts": {
+    "dev": "concurrently \"npm run dev:server\" \"npm run dev:client\"",
+    "dev:server": "tsx watch server/index.ts",
+    "dev:client": "cd client && vite",
+    "build": "cd client && vite build",
+    "start": "node dist/server/index.js"
+  },
+  "dependencies": {
+    "express": "^4.18.2",
+    "pg": "^8.11.3",
+    "@aws-sdk/client-s3": "^3.451.0",
+    "bcryptjs": "^2.4.3",
+    "jsonwebtoken": "^9.0.2",
+    "multer": "^1.4.5-lts.1",
+    "cors": "^2.8.5",
+    "helmet": "^7.1.0",
+    "express-rate-limit": "^7.1.5",
+    "dotenv": "^16.3.1",
+    "tsx": "^4.6.2",
+    "concurrently": "^8.2.2",
+    "uuid": "^9.0.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.3.2",
+    "@types/express": "^4.17.21",
+    "@types/pg": "^8.10.9",
+    "@types/bcryptjs": "^2.4.6",
+    "@types/jsonwebtoken": "^9.0.5",
+    "@types/multer": "^1.4.11"
+  }
+}
+EOF
+
+# ============================================
+# CLIENT PACKAGE.JSON
+# ============================================
+cat > client/package.json << 'EOF'
+{
+  "name": "nearshop-client",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0",
+    "react-router-dom": "^6.20.1",
+    "zustand": "^4.4.7",
+    "axios": "^1.6.2",
+    "lucide-react": "^0.294.0",
+    "clsx": "^2.0.0",
+    "react-hot-toast": "^2.4.1",
+    "framer-motion": "^10.16.16"
+  },
+  "devDependencies": {
+    "@types/react": "^18.2.0",
+    "@types/react-dom": "^18.2.0",
+    "@vitejs/plugin-react": "^4.2.1",
+    "vite": "^5.0.8",
+    "typescript": "^5.3.2",
+    "tailwindcss": "^3.3.6",
+    "autoprefixer": "^10.4.16",
+    "postcss": "^8.4.32"
+  }
+}
+EOF
+
+# ============================================
+# DATABASE SCHEMA
+# ============================================
+cat > server/db/schema.sql << 'EOF'
+-- Enable UUID extension
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+
+-- USERS
+CREATE TABLE users (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  name VARCHAR(100) NOT NULL,
+  email VARCHAR(150) UNIQUE,
+  phone VARCHAR(15) UNIQUE NOT NULL,
+  password_hash TEXT NOT NULL,
+  role VARCHAR(20) DEFAULT 'customer' 
+    CHECK (role IN ('customer','retailer','admin')),
+  language_preference VARCHAR(5) DEFAULT 'en' 
+    CHECK (language_preference IN ('en','as')),
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+
+-- SHOP CATEGORIES
+CREATE TABLE shop_categories (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  name VARCHAR(100) NOT NULL,
+  name_assamese VARCHAR(100),
+  slug VARCHAR(120) UNIQUE NOT NULL,
+  icon_emoji VARCHAR(10),
+  icon_url TEXT,
+  color_hex VARCHAR(7),
+  sort_order INT DEFAULT 0
+);
+
+-- SHOPS
+CREATE TABLE shops (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+  name VARCHAR(150) NOT NULL,
+  slug VARCHAR(200) UNIQUE NOT NULL,
+  description TEXT,
+  category_id UUID REFERENCES shop_categories(id),
+  address TEXT NOT NULL,
+  city VARCHAR(100) DEFAULT 'Gohpur',
+  district VARCHAR(100) DEFAULT 'Biswanath',
+  state VARCHAR(100) DEFAULT 'Assam',
+  pincode VARCHAR(10),
+  phone VARCHAR(15) NOT NULL,
+  whatsapp VARCHAR(15),
+  email VARCHAR(150),
+  latitude DECIMAL(10,8) NOT NULL,
+  longitude DECIMAL(11,8) NOT NULL,
+  opening_time TIME DEFAULT '09:00',
+  closing_time TIME DEFAULT '21:00',
+  working_days VARCHAR(50) DEFAULT 'Mon,Tue,Wed,Thu,Fri,Sat',
+  logo_url TEXT,
+  cover_url TEXT,
+  owner_name VARCHAR(150),
+  owner_photo_url TEXT,
+  owner_bio VARCHAR(300),
+  shop_since_year INT,
+  verification_tier VARCHAR(20) DEFAULT 'basic'
+    CHECK (verification_tier IN ('basic','verified','trusted')),
+  rating DECIMAL(3,2) DEFAULT 0.0,
+  review_count INT DEFAULT 0,
+  is_approved BOOLEAN DEFAULT false,
+  is_featured BOOLEAN DEFAULT false,
+  is_active BOOLEAN DEFAULT true,
+  share_count INT DEFAULT 0,
+  view_count INT DEFAULT 0,
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW()
+);
+
+-- PRODUCT CATEGORIES
+CREATE TABLE product_categories (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  name VARCHAR(100) NOT NULL,
+  name_assamese VARCHAR(100),
+  slug VARCHAR(120) UNIQUE NOT NULL,
+  parent_id UUID REFERENCES product_categories(id),
+  icon_emoji VARCHAR(10),
+  icon_url TEXT,
+  sort_order INT DEFAULT 0
+);
+
+-- PRODUCTS
+CREATE TABLE products (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  name VARCHAR(200) NOT NULL,
+  name_assamese VARCHAR(200),
+  slug VARCHAR(250) UNIQUE NOT NULL,
+  description TEXT,
+  category_id UUID REFERENCES product_categories(id),
+  brand VARCHAR(100),
+  unit VARCHAR(50),
+  barcode VARCHAR(50),
+  seasonal_tags VARCHAR(300),
+  crop_season VARCHAR(200),
+  is_approved BOOLEAN DEFAULT false,
+  created_at TIMESTAMP DEFAULT NOW()
+);
+
+-- PRODUCT IMAGES
+CREATE TABLE product_images (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  product_id UUID REFERENCES products(id) ON DELETE CASCADE,
+  shop_id UUID REFERENCES shops(id) ON DELETE SET NULL,
+  r2_key TEXT NOT NULL,
+  image_url TEXT NOT NULL,
+  image_type VARCHAR(20) DEFAULT 'product' 
+    CHECK (image_type IN ('product','shelf','banner')),
+  is_primary BOOLEAN DEFAULT false,
+  sort_order INT DEFAULT 0,
+  uploaded_at TIMESTAMP DEFAULT NOW()
+);
+
+-- INVENTORY
+CREATE TABLE inventory (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  shop_id UUID REFERENCES shops(id) ON DELETE CASCADE,
+  product_id UUID REFERENCES products(id) ON DELETE CASCADE,
+  price DECIMAL(10,2) NOT NULL,
+  stock_status VARCHAR(20) DEFAULT 'in_stock'
+    CHECK (stock_status IN ('in_stock','out_of_stock','limited')),
+  stock_quantity INT,
+  shelf_photo_url TEXT,
+  shelf_photo_r2_key TEXT,
+  shelf_photo_updated_at TIMESTAMP,
+  is_active BOOLEAN DEFAULT true,
+  flag_count INT DEFAULT 0,
+  is_flagged BOOLEAN DEFAULT false,
+  reservation_enabled BOOLEAN DEFAULT true,
+  last_updated_at TIMESTAMP DEFAULT NOW(),
+  created_at TIMESTAMP DEFAULT NOW(),
+  UNIQUE(shop_id, product_id)
+);
+
+-- REVIEWS
+CREATE TABLE reviews (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  shop_id UUID REFERENCES shops(id) ON DELETE CASCADE,
+  user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+  reviewer_name VARCHAR(100),
+  reviewer_phone VARCHAR(15),
+  rating INT NOT NULL CHECK (rating BETWEEN 1 AND 5),
+  comment TEXT,
+  is_approved BOOLEAN DEFAULT false,
+  created_at TIMESTAMP DEFAULT NOW()
+);
+
+-- FAVORITES
+CREATE TABLE favorites (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+  product_id UUID REFERENCES products(id) ON DELETE CASCADE,
+  shop_id UUID REFERENCES shops(id) ON DELETE CASCADE,
+  created_at TIMESTAMP DEFAULT NOW(),
+  UNIQUE(user_id, product_id, shop_id)
+);
+
+-- CART
+CREATE TABLE cart_items (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+  session_id VARCHAR(100),
+  inventory_id UUID REFERENCES inventory(id) ON DELETE CASCADE,
+  shop_id UUID REFERENCES shops(id) ON DELETE CASCADE,
+  product_id UUID REFERENCES products(id) ON DELETE CASCADE,
+  quantity INT DEFAULT 1,
+  added_at TIMESTAMP DEFAULT NOW()
+);
+
+-- SEARCH LOGS
+CREATE TABLE search_logs (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  query VARCHAR(300) NOT NULL,
+  city VARCHAR(100) DEFAULT 'Gohpur',
+  user_lat DECIMAL(10,8),
+  user_lng DECIMAL(11,8),
+  result_count INT DEFAULT 0,
+  user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+  session_id VARCHAR(100),
+  is_emergency BOOLEAN DEFAULT false,
+  created_at TIMESTAMP DEFAULT NOW()
+);
+
+-- INDEXES
+CREATE INDEX idx_shops_location ON shops(latitude, longitude);
+CREATE INDEX idx_shops_city ON shops(city);
+CREATE INDEX idx_shops_approved ON shops(is_approved);
+CREATE INDEX idx_inventory_shop ON inventory(shop_id);
+CREATE INDEX idx_inventory_product ON inventory(product_id);
+CREATE INDEX idx_inventory_updated ON inventory(last_updated_at);
+CREATE INDEX idx_products_slug ON products(slug);
+CREATE INDEX idx_search_logs_query ON search_logs(query);
+EOF
+
+# ============================================
+# VITE CONFIG
+# ============================================
+cat > client/vite.config.ts << 'EOF'
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+
+export default defineConfig({
+  plugins: [react()],
+  server: {
+    port: 5173,
+    proxy: {
+      '/api': {
+        target: 'http://localhost:3000',
+        changeOrigin: true,
+      },
+    },
+  },
+});
+EOF
+
+# ============================================
+# TAILWIND CONFIG
+# ============================================
+cat > client/tailwind.config.ts << 'EOF'
+export default {
+  content: ['./index.html', './src/**/*.{js,ts,jsx,tsx}'],
+  theme: {
+    extend: {
+      colors: {
+        primary: '#E8730A',
+        secondary: '#1B5E20',
+      },
+      fontFamily: {
+        sans: ['DM Sans', 'sans-serif'],
+        display: ['Syne', 'sans-serif'],
+      },
+    },
+  },
+  plugins: [],
+};
+EOF
+
+# ============================================
+# POSTCSS CONFIG
+# ============================================
+cat > client/postcss.config.js << 'EOF'
+export default {
+  plugins: {
+    tailwindcss: {},
+    autoprefixer: {},
+  },
+};
+EOF
+
+# ============================================
+# CLIENT INDEX.HTML
+# ============================================
+cat > client/index.html << 'EOF'
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/vite.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="theme-color" content="#E8730A" />
+    <title>NearShop - Find Products Near You</title>
+    <link rel="manifest" href="/manifest.json" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+EOF
+
+# ============================================
+# MANIFEST.JSON
+# ============================================
+cat > client/public/manifest.json << 'EOF'
+{
+  "name": "NearShop",
+  "short_name": "NearShop",
+  "description": "Find any product in your town right now",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#FFFFFF",
+  "theme_color": "#E8730A",
+  "icons": [
+    { "src": "/icons/icon-72.png", "sizes": "72x72", "type": "image/png" },
+    { "src": "/icons/icon-96.png", "sizes": "96x96", "type": "image/png" },
+    { "src": "/icons/icon-128.png", "sizes": "128x128", "type": "image/png" },
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ],
+  "categories": ["shopping", "lifestyle"],
+  "lang": "en-IN"
+}
+EOF
+
+# ============================================
+# GLOBALS.CSS
+# ============================================
+cat > client/src/styles/globals.css << 'EOF'
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=Syne:wght@700;800&display=swap');
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --primary: #E8730A;
+    --secondary: #1B5E20;
+  }
+  
+  body {
+    font-family: 'DM Sans', sans-serif;
+    background-color: #F8F8F8;
+    -webkit-tap-highlight-color: transparent;
+  }
+  
+  .safe-area-pb {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+
+@layer utilities {
+  .scrollbar-hide::-webkit-scrollbar {
+    display: none;
+  }
+  .scrollbar-hide {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+}
+EOF
+
+# ============================================
+# MAIN.TSX
+# ============================================
+cat > client/src/main.tsx << 'EOF'
+import React from 'react';
+import ReactDOM from 'react-dom/client';
+import App from './App';
+import './styles/globals.css';
+
+ReactDOM.createRoot(document.getElementById('root')!).render(
+  <React.StrictMode>
+    <App />
+  </React.StrictMode>
+);
+EOF
+
+# ============================================
+# APP.TSX
+# ============================================
+cat > client/src/App.tsx << 'EOF'
+import React, { lazy, Suspense } from 'react';
+import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { Toaster } from 'react-hot-toast';
+import { AppShell } from './components/layout/AppShell';
+
+const Home = lazy(() => import('./pages/Home'));
+const Search = lazy(() => import('./pages/Search'));
+const ProductDetail = lazy(() => import('./pages/ProductDetail'));
+const Cart = lazy(() => import('./pages/Cart'));
+const Account = lazy(() => import('./pages/Account'));
+
+function App() {
+  return (
+    <BrowserRouter>
+      <AppShell>
+        <Suspense fallback={
+          <div className="flex items-center justify-center min-h-screen">
+            <div className="animate-spin rounded-full h-12 w-12 border-4 border-[#E8730A] border-t-transparent" />
+          </div>
+        }>
+          <Routes>
+            <Route path="/" element={<Home />} />
+            <Route path="/search" element={<Search />} />
+            <Route path="/product/:slug" element={<ProductDetail />} />
+            <Route path="/cart" element={<Cart />} />
+            <Route path="/account" element={<Account />} />
+          </Routes>
+        </Suspense>
+      </AppShell>
+      <Toaster position="top-center" />
+    </BrowserRouter>
+  );
+}
+
+export default App;
+EOF
+
+# ============================================
+# APP SHELL COMPONENT
+# ============================================
+cat > client/src/components/layout/AppShell.tsx << 'EOF'
+import React from 'react';
+import { TopSearchBar } from './TopSearchBar';
+import { BottomNavBar } from './BottomNavBar';
+
+interface AppShellProps {
+  children: React.ReactNode;
+}
+
+export function AppShell({ children }: AppShellProps) {
+  return (
+    <div className="min-h-screen bg-[#F8F8F8] pb-[80px]">
+      <TopSearchBar />
+      <main className="max-w-md mx-auto px-4 pt-2">
+        {children}
+      </main>
+      <BottomNavBar />
+    </div>
+  );
+}
+EOF
+
+# ============================================
+# TOP SEARCH BAR
+# ============================================
+cat > client/src/components/layout/TopSearchBar.tsx << 'EOF'
+import React, { useState, useEffect } from 'react';
+import { Search, MapPin, Zap } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+
+export function TopSearchBar() {
+  const navigate = useNavigate();
+  const [query, setQuery] = useState('');
+  const [isScrolled, setIsScrolled] = useState(false);
+  const [areaName] = useState('Gohpur, Assam');
+
+  useEffect(() => {
+    const handleScroll = () => setIsScrolled(window.scrollY > 10);
+    window.addEventListener('scroll', handleScroll);
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, []);
+
+  const handleSearch = (q: string) => {
+    if (q.trim()) navigate(`/search?q=${encodeURIComponent(q)}`);
+  };
+
+  return (
+    <div className={`sticky top-0 z-50 bg-white transition-shadow ${
+      isScrolled ? 'shadow-md' : 'shadow-sm'
+    }`}>
+      {/* Location header */}
+      <div className="bg-[#E8730A] px-4 py-2 flex items-center justify-between">
+        <button className="flex items-center gap-1 text-white text-sm font-medium">
+          <MapPin size={14} />
+          <span>{areaName}</span>
+          <span className="text-white/80">▾</span>
+        </button>
+        <div className="flex items-center gap-3 text-white">
+          <span className="text-sm">🔔</span>
+          <span className="text-sm">👤</span>
+        </div>
+      </div>
+
+      {/* Search bar */}
+      <div className="px-3 py-2 bg-white">
+        <div className="flex items-center bg-gray-100 rounded-xl px-3 gap-2">
+          <Search size={18} className="text-gray-400 shrink-0" />
+          <input
+            type="text"
+            placeholder="Search products, shops..."
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && handleSearch(query)}
+            className="flex-1 bg-transparent py-2.5 text-sm outline-none text-gray-800 placeholder:text-gray-400"
+          />
+          {query && (
+            <button onClick={() => setQuery('')} className="text-gray-400">✕</button>
+          )}
+        </div>
+      </div>
+
+      {/* Quick action pills */}
+      <div className="px-3 pb-2 flex gap-2 overflow-x-auto scrollbar-hide">
+        <button
+          onClick={() => navigate('/search?emergency=true')}
+          className="flex items-center gap-1 bg-red-50 text-red-600 border border-red-200 rounded-full px-3 py-1 text-xs font-medium whitespace-nowrap shrink-0"
+        >
+          <Zap size={12} />
+          Need it NOW
+        </button>
+        {['Medical','Grocery','Hardware','Farming'].map(cat => (
+          <button
+            key={cat}
+            className="bg-gray-100 text-gray-600 rounded-full px-3 py-1 text-xs font-medium whitespace-nowrap shrink-0"
+          >
+            {cat}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+EOF
+
+# ============================================
+# BOTTOM NAV BAR
+# ============================================
+cat > client/src/components/layout/BottomNavBar.tsx << 'EOF'
+import React from 'react';
+import { Home, Search, ShoppingCart, Grid3X3, User } from 'lucide-react';
+import { useNavigate, useLocation } from 'react-router-dom';
+
+const navItems = [
+  { icon: Home, label: 'Home', path: '/' },
+  { icon: Search, label: 'Search', path: '/search' },
+  { icon: ShoppingCart, label: 'Cart', path: '/cart' },
+  { icon: Grid3X3, label: 'Categories', path: '/categories' },
+  { icon: User, label: 'Account', path: '/account' },
+];
+
+export function BottomNavBar() {
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  return (
+    <nav className="fixed bottom-0 left-0 right-0 z-50 bg-white border-t border-gray-200 safe-area-pb">
+      <div className="flex items-center justify-around h-[60px]">
+        {navItems.map(({ icon: Icon, label, path }) => {
+          const isActive = location.pathname === path;
+          return (
+            <button
+              key={path}
+              onClick={() => navigate(path)}
+              className="flex flex-col items-center justify-center flex-1 h-full gap-0.5"
+            >
+              <Icon
+                size={22}
+                className={isActive ? 'text-[#E8730A]' : 'text-gray-500'}
+                fill={isActive ? '#E8730A' : 'none'}
+              />
+              <span className={`text-[10px] font-medium ${
+                isActive ? 'text-[#E8730A]' : 'text-gray-500'
+              }`}>
+                {label}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </nav>
+  );
+}
+EOF
+
+# ============================================
+# HOME PAGE
+# ============================================
+cat > client/src/pages/Home.tsx << 'EOF'
+import React from 'react';
+import { ChevronRight, MapPin } from 'lucide-react';
+
+const categories = [
+  { emoji: '💊', name: 'Medical' },
+  { emoji: '🛒', name: 'Grocery' },
+  { emoji: '🔧', name: 'Hardware' },
+  { emoji: '📱', name: 'Mobile' },
+  { emoji: '⚡', name: 'Electro' },
+  { emoji: '👕', name: 'Clothing' },
+  { emoji: '📚', name: 'Books' },
+  { emoji: '✏️', name: 'Station' },
+  { emoji: '🌾', name: 'Farming' },
+  { emoji: '🪑', name: 'Furniture' },
+];
+
+const products = [
+  { id: 1, name: 'Paracetamol 500mg', price: '₹25 – ₹32', shops: 3, shop: 'Sharma Med.', distance: '500m', emoji: '💊' },
+  { id: 2, name: 'Fortune Oil 1L', price: '₹165 – ₹172', shops: 5, shop: 'Assam Bazaar', distance: '1.2km', emoji: '🛒' },
+  { id: 3, name: 'Cement 50kg', price: '₹380 – ₹395', shops: 4, shop: 'Gohpur Hardware', distance: '800m', emoji: '🔧' },
+  { id: 4, name: 'Tomato 1kg', price: '₹30 – ₹40', shops: 6, shop: 'Fresh Mart', distance: '600m', emoji: '🛒' },
+];
+
+export default function Home() {
+  return (
+    <div className="pb-4">
+      {/* Hero Banner */}
+      <div className="relative rounded-xl overflow-hidden h-[130px] mb-4 bg-gradient-to-r from-[#1B5E20] to-[#2E7D32]">
+        <div className="absolute inset-0 flex items-center px-6">
+          <div>
+            <h2 className="font-display font-bold text-white text-xl">Compare prices across</h2>
+            <h2 className="font-display font-bold text-white text-xl">all local shops</h2>
+            <p className="text-green-200 text-xs mt-1">⚡ Live Stock Updates from Gohpur Market</p>
+          </div>
+        </div>
+        <div className="absolute right-0 top-0 bottom-0 w-1/3 bg-[#E8730A]/20 rounded-r-xl" />
+      </div>
+
+      {/* Categories */}
+      <div className="mb-4">
+        <div className="flex gap-3 overflow-x-auto scrollbar-hide pb-1">
+          {categories.map((cat, i) => (
+            <div key={i} className="flex-shrink-0 w-[70px]">
+              <div className="bg-white rounded-xl p-3 shadow-sm flex flex-col items-center">
+                <span className="text-2xl">{cat.emoji}</span>
+                <span className="text-[10px] font-medium text-gray-700 mt-1 text-center">{cat.name}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Open Now Strip */}
+      <div className="bg-green-50 rounded-full px-4 py-2 flex items-center justify-between mb-4">
+        <div className="flex items-center gap-2">
+          <span className="w-2.5 h-2.5 bg-green-500 rounded-full inline-block" />
+          <span className="text-sm font-medium text-[#1B5E20]">23 shops are open near you right now</span>
+        </div>
+        <ChevronRight size={18} className="text-[#E8730A]" />
+      </div>
+
+      {/* Products Near You */}
+      <h3 className="font-display font-bold text-lg text-gray-900 mb-3">Products near you 📍</h3>
+      <div className="grid grid-cols-2 gap-3">
+        {products.map((product) => (
+          <div key={product.id} className="bg-white rounded-xl shadow-sm overflow-hidden">
+            <div className="h-[120px] bg-gray-100 flex items-center justify-center relative">
+              <span className="text-4xl">{product.emoji}</span>
+              <span className="absolute top-2 left-2 bg-green-500 text-white text-[9px] font-bold px-2 py-0.5 rounded-full">
+                🟢 IN STOCK
+              </span>
+            </div>
+            <div className="p-3">
+              <h4 className="font-bold text-sm text-gray-900 truncate">{product.name}</h4>
+              <p className="font-bold text-[#E8730A] text-sm">{product.price}</p>
+              <p className="text-xs text-gray-500">{product.shops} shops nearby</p>
+              <div className="mt-2 pt-2 border-t border-gray-100 flex items-center justify-between">
+                <span className="text-xs font-medium">🏪 {product.shop}</span>
+                <span className="text-xs text-[#1B5E20]">📍 {product.distance}</span>
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+EOF
+
+# ============================================
+# SEARCH PAGE
+# ============================================
+cat > client/src/pages/Search.tsx << 'EOF'
+import React, { useState, useEffect } from 'react';
+import { useSearchParams, useNavigate } from 'react-router-dom';
+import { Search as SearchIcon, Filter, MapPin, Phone, MessageCircle } from 'lucide-react';
+
+interface SearchResult {
+  id: string;
+  name: string;
+  price: number;
+  shop_name: string;
+  shop_phone: string;
+  distance: string;
+  rating: number;
+  in_stock: boolean;
+  is_open: boolean;
+  emoji: string;
+}
+
+const mockResults: SearchResult[] = [
+  { id: '1', name: 'Paracetamol 500mg', price: 25, shop_name: 'Sharma Medical Store', shop_phone: '+919435XXXXXX', distance: '350m', rating: 4.8, in_stock: true, is_open: true, emoji: '💊' },
+  { id: '2', name: 'Paracetamol 500mg', price: 28.50, shop_name: 'Assam Bazaar Pharmacy', shop_phone: '+919861XXXXXX', distance: '1.2km', rating: 4.5, in_stock: true, is_open: true, emoji: '💊' },
+  { id: '3', name: 'Paracetamol 500mg', price: 24, shop_name: 'Town Pharmacy', shop_phone: '+919070XXXXXX', distance: '4.8km', rating: 4.2, in_stock: false, is_open: false, emoji: '💊' },
+];
+
+export default function Search() {
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const query = searchParams.get('q') || '';
+  const [results, setResults] = useState<SearchResult[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    setLoading(true);
+    setTimeout(() => {
+      setResults(mockResults);
+      setLoading(false);
+    }, 500);
+  }, [query]);
+
+  const handleCall = (phone: string) => {
+    window.open(`tel:${phone}`);
+  };
+
+  const handleWhatsApp = (phone: string) => {
+    const message = encodeURIComponent('Namaste! I found your shop on NearShop.');
+    window.open(`https://wa.me/${phone.replace(/[^0-9]/g, '')}?text=${message}`);
+  };
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center min-h-[60vh]">
+        <div className="animate-spin rounded-full h-10 w-10 border-4 border-[#E8730A] border-t-transparent" />
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <div className="mb-4">
+        <div className="flex items-center gap-2 mb-3">
+          <SearchIcon size={18} className="text-[#E8730A]" />
+          <h2 className="text-sm font-medium text-gray-700">
+            {results.length} results for "{query}"
+          </h2>
+        </div>
+        <div className="flex gap-2 overflow-x-auto scrollbar-hide">
+          <button className="bg-[#1B5E20] text-white text-xs font-medium px-4 py-1.5 rounded-full whitespace-nowrap">Best Match</button>
+          <button className="bg-white text-gray-600 border border-gray-200 text-xs font-medium px-4 py-1.5 rounded-full whitespace-nowrap">Nearest</button>
+          <button className="bg-white text-gray-600 border border-gray-200 text-xs font-medium px-4 py-1.5 rounded-full whitespace-nowrap">Lowest Price</button>
+          <button className="bg-white text-gray-600 border border-gray-200 text-xs font-medium px-4 py-1.5 rounded-full whitespace-nowrap">Open Now</button>
+        </div>
+      </div>
+
+      <div className="space-y-3">
+        {results.map((result, index) => (
+          <div key={result.id} className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
+            {index === 0 && (
+              <div className="bg-[#1B5E20] px-4 py-1">
+                <span className="text-white text-xs font-bold">🥇 BEST MATCH</span>
+              </div>
+            )}
+            
+            <div className="p-4">
+              <div className="flex items-start gap-3">
+                <div className="w-14 h-14 bg-gray-100 rounded-lg flex items-center justify-center flex-shrink-0">
+                  <span className="text-2xl">{result.emoji}</span>
+                </div>
+                <div className="flex-1 min-w-0">
+                  <h3 className="font-bold text-gray-900">{result.name}</h3>
+                  <p className="text-sm text-gray-600">{result.shop_name}</p>
+                  <div className="flex items-center gap-2 text-xs text-gray-500 mt-0.5">
+                    <span>⭐ {result.rating}</span>
+                    <span>•</span>
+                    <span className="flex items-center gap-0.5">
+                      <MapPin size={12} /> {result.distance}
+                    </span>
+                    <span>•</span>
+                    <span className={result.is_open ? 'text-green-600' : 'text-red-500'}>
+                      {result.is_open ? '🟢 Open' : '🔴 Closed'}
+                    </span>
+                  </div>
+                </div>
+                <div className="text-right">
+                  <div className="font-bold text-[#E8730A]">₹{result.price}</div>
+                  <span className={`text-xs ${result.in_stock ? 'text-green-600' : 'text-red-500'}`}>
+                    {result.in_stock ? '✅ In Stock' : '❌ Out of Stock'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 mt-3 pt-3 border-t border-gray-100">
+                <button 
+                  onClick={() => handleCall(result.shop_phone)}
+                  className="flex items-center justify-center gap-1 bg-[#E8730A] text-white text-sm font-medium py-2 rounded-lg"
+                >
+                  <Phone size={15} /> Call
+                </button>
+                <button 
+                  onClick={() => handleWhatsApp(result.shop_phone)}
+                  className="flex items-center justify-center gap-1 bg-[#25D366] text-white text-sm font-medium py-2 rounded-lg"
+                >
+                  <MessageCircle size={15} /> Chat
+                </button>
+                <button 
+                  onClick={() => window.open(`https://www.google.com/maps/search/?api=1&query=${result.shop_name}`)}
+                  className="flex items-center justify-center gap-1 bg-[#1565C0] text-white text-sm font-medium py-2 rounded-lg"
+                >
+                  <MapPin size={15} /> Map
+                </button>
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+EOF
+
+# ============================================
+# PRODUCT DETAIL PAGE
+# ============================================
+cat > client/src/pages/ProductDetail.tsx << 'EOF'
+import React, { useState, useEffect } from 'react';
+import { useParams, useNavigate } from 'react-router-dom';
+import { Phone, MessageCircle, MapPin, Star, Clock, CheckCircle, ChevronLeft, Heart } from 'lucide-react';
+
+interface ProductDetail {
+  id: string;
+  name: string;
+  price: number;
+  description: string;
+  in_stock: boolean;
+  shop_name: string;
+  shop_phone: string;
+  shop_whatsapp: string;
+  shop_address: string;
+  shop_rating: number;
+  shop_reviews: number;
+  shop_verified: boolean;
+  shop_distance: string;
+  is_open: boolean;
+  owner_name: string;
+  owner_bio: string;
+  emoji: string;
+}
+
+export default function ProductDetail() {
+  const { slug } = useParams();
+  const navigate = useNavigate();
+  const [product, setProduct] = useState<ProductDetail | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    setLoading(true);
+    setTimeout(() => {
+      setProduct({
+        id: '1',
+        name: 'Paracetamol 500mg',
+        price: 25,
+        description: 'Paracetamol IP 500mg strip of 10 tablets',
+        in_stock: true,
+        shop_name: 'Sharma Medical Store',
+        shop_phone: '+919435XXXXXX',
+        shop_whatsapp: '919435XXXXXX',
+        shop_address: 'Near Bus Stand, Gohpur, Assam',
+        shop_rating: 4.8,
+        shop_reviews: 142,
+        shop_verified: true,
+        shop_distance: '350m',
+        is_open: true,
+        owner_name: 'Ramesh Sharma',
+        owner_bio: 'Serving Gohpur since 1998. We stock fresh medicines daily.',
+        emoji: '💊',
+      });
+      setLoading(false);
+    }, 500);
+  }, [slug]);
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center min-h-[60vh]">
+        <div className="animate-spin rounded-full h-10 w-10 border-4 border-[#E8730A] border-t-transparent" />
+      </div>
+    );
+  }
+
+  if (!product) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-[60vh]">
+        <p className="text-gray-500">Product not found</p>
+        <button onClick={() => navigate('/')} className="mt-4 text-[#E8730A] font-medium">Go Home</button>
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      {/* Sticky header */}
+      <div className="sticky top-0 z-10 bg-white border-b border-gray-100 -mx-4 px-4">
+        <div className="flex items-center justify-between h-14">
+          <button onClick={() => navigate(-1)} className="p-2 -ml-2">
+            <ChevronLeft size={20} />
+          </button>
+          <h1 className="text-sm font-bold truncate">{product.name}</h1>
+          <button className="p-2 -mr-2">
+            <Heart size={20} className="text-gray-400" />
+          </button>
+        </div>
+      </div>
+
+      {/* Product image */}
+      <div className="bg-white rounded-xl shadow-sm overflow-hidden mt-2">
+        <div className="h-[250px] bg-gray-100 flex items-center justify-center">
+          <span className="text-6xl">{product.emoji}</span>
+        </div>
+      </div>
+
+      {/* Product info */}
+      <div className="bg-white rounded-xl shadow-sm p-4 mt-3">
+        <div className="flex items-start justify-between">
+          <div>
+            <h1 className="text-xl font-bold text-gray-900">{product.name}</h1>
+            <p className="text-sm text-gray-500 mt-1">{product.description}</p>
+          </div>
+          <div className="text-right">
+            <div className="text-2xl font-bold text-[#E8730A]">₹{product.price}</div>
+            <div className="flex items-center gap-1 text-sm text-green-600">
+              <CheckCircle size={16} />
+              <span>In Stock</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Shop info */}
+      <div className="bg-white rounded-xl shadow-sm p-4 mt-3">
+        <div className="flex items-start gap-3">
+          <div className="w-14 h-14 bg-[#1B5E20]/10 rounded-lg flex items-center justify-center flex-shrink-0">
+            <span className="text-2xl">🏪</span>
+          </div>
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center gap-2">
+              <h3 className="font-bold text-gray-900">{product.shop_name}</h3>
+              {product.shop_verified && (
+                <CheckCircle size={16} className="text-[#1B5E20]" />
+              )}
+            </div>
+            <div className="flex items-center gap-3 text-sm text-gray-500">
+              <span className="flex items-center gap-0.5">
+                <Star size={14} className="fill-yellow-400 text-yellow-400" />
+                {product.shop_rating}
+              </span>
+              <span>({product.shop_reviews} reviews)</span>
+              <span className="w-1 h-1 rounded-full bg-gray-300" />
+              <span className="flex items-center gap-0.5">
+                <MapPin size={14} /> {product.shop_distance}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 mt-1 text-xs">
+              <span className={`flex items-center gap-0.5 ${product.is_open ? 'text-green-600' : 'text-red-500'}`}>
+                <Clock size={14} />
+                {product.is_open ? 'Open Now' : 'Closed'}
+              </span>
+              <span className="text-gray-400">•</span>
+              <span className="text-gray-500">{product.shop_address}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Three action buttons */}
+      <div className="grid grid-cols-3 gap-3 mt-3">
+        <button 
+          onClick={() => window.open(`tel:${product.shop_phone}`)}
+          className="flex flex-col items-center justify-center gap-1 bg-[#E8730A] text-white rounded-xl h-16 active:scale-95 transition-transform"
+        >
+          <Phone size={20} />
+          <span className="text-xs font-bold">CALL</span>
+        </button>
+        <button 
+          onClick={() => window.open(`https://wa.me/${product.shop_whatsapp.replace(/[^0-9]/g, '')}?text=${encodeURIComponent('Namaste! I found your shop on NearShop.')}`)}
+          className="flex flex-col items-center justify-center gap-1 bg-[#25D366] text-white rounded-xl h-16 active:scale-95 transition-transform"
+        >
+          <MessageCircle size={20} />
+          <span className="text-xs font-bold">WHATSAPP</span>
+        </button>
+        <button 
+          onClick={() => window.open(`https://www.google.com/maps/search/?api=1&query=${product.shop_name}`)}
+          className="flex flex-col items-center justify-center gap-1 bg-[#1565C0] text-white rounded-xl h-16 active:scale-95 transition-transform"
+        >
+          <MapPin size={20} />
+          <span className="text-xs font-bold">DIRECTIONS</span>
+        </button>
+      </div>
+
+      {/* Owner profile */}
+      <div className="bg-white rounded-xl shadow-sm p-4 mt-3">
+        <div className="flex items-start gap-3">
+          <div className="w-12 h-12 rounded-full bg-gray-100 flex items-center justify-center flex-shrink-0">
+            <span className="text-xl">👨‍⚕️</span>
+          </div>
+          <div>
+            <h4 className="font-bold text-gray-900">{product.owner_name}</h4>
+            <p className="text-sm text-gray-500">Serving Gohpur since 1998</p>
+            <p className="text-sm text-gray-600 mt-1">"{product.owner_bio}"</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+EOF
+
+# ============================================
+# CART PAGE
+# ============================================
+cat > client/src/pages/Cart.tsx << 'EOF'
+import React from 'react';
+import { useNavigate } from 'react-router-dom';
+import { Trash2, ShoppingBag } from 'lucide-react';
+
+interface CartItem {
+  id: string;
+  name: string;
+  price: number;
+  quantity: number;
+  shop_name: string;
+  emoji: string;
+}
+
+const mockCart: CartItem[] = [
+  { id: '1', name: 'Paracetamol 500mg', price: 25, quantity: 2, shop_name: 'Sharma Medical', emoji: '💊' },
+  { id: '2', name: 'Fortune Oil 1L', price: 165, quantity: 1, shop_name: 'Assam Bazaar', emoji: '🛒' },
+];
+
+export default function Cart() {
+  const navigate = useNavigate();
+  const [cart, setCart] = React.useState<CartItem[]>(mockCart);
+
+  const total = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
+
+  const updateQuantity = (id: string, delta: number) => {
+    setCart(cart.map(item => {
+      if (item.id === id) {
+        const newQty = Math.max(1, item.quantity + delta);
+        return { ...item, quantity: newQty };
+      }
+      return item;
+    }));
+  };
+
+  const removeItem = (id: string) => {
+    setCart(cart.filter(item => item.id !== id));
+  };
+
+  if (cart.length === 0) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-[60vh]">
+        <ShoppingBag size={64} className="text-gray-300 mb-4" />
+        <h2 className="text-lg font-bold text-gray-800">Your cart is empty</h2>
+        <p className="text-sm text-gray-500 mt-1">Start shopping to add items</p>
+        <button 
+          onClick={() => navigate('/')}
+          className="mt-4 px-6 py-2 bg-[#E8730A] text-white rounded-lg font-medium"
+        >
+          Browse Products
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <h1 className="text-xl font-bold text-gray-900 mb-4">My Cart</h1>
+      
+      <div className="space-y-3">
+        {cart.map((item) => (
+          <div key={item.id} className="bg-white rounded-xl shadow-sm p-4">
+            <div className="flex items-center gap-3">
+              <div className="w-12 h-12 bg-gray-100 rounded-lg flex items-center justify-center flex-shrink-0">
+                <span className="text-2xl">{item.emoji}</span>
+              </div>
+              <div className="flex-1 min-w-0">
+                <h3 className="font-bold text-gray-900 text-sm truncate">{item.name}</h3>
+                <p className="text-xs text-gray-500">{item.shop_name}</p>
+                <p className="font-bold text-[#E8730A] text-sm">₹{item.price}</p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button 
+                  onClick={() => updateQuantity(item.id, -1)}
+                  className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center text-gray-600 font-bold"
+                >
+                  -
+                </button>
+                <span className="w-6 text-center font-medium">{item.quantity}</span>
+                <button 
+                  onClick={() => updateQuantity(item.id, 1)}
+                  className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center text-gray-600 font-bold"
+                >
+                  +
+                </button>
+                <button 
+                  onClick={() => removeItem(item.id)}
+                  className="ml-2 text-red-400 hover:text-red-600"
+                >
+                  <Trash2 size={18} />
+                </button>
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* Summary */}
+      <div className="bg-white rounded-xl shadow-sm p-4 mt-4">
+        <div className="flex justify-between items-center">
+          <span className="text-gray-600">Total</span>
+          <span className="text-2xl font-bold text-[#E8730A]">₹{total}</span>
+        </div>
+        <button className="w-full mt-3 py-3 bg-[#1B5E20] text-white rounded-xl font-bold text-sm">
+          Proceed to Checkout
+        </button>
+      </div>
+    </div>
+  );
+}
+EOF
+
+# ============================================
+# ACCOUNT PAGE
+# ============================================
+cat > client/src/pages/Account.tsx << 'EOF'
+import React from 'react';
+import { User, Settings, Heart, ShoppingBag, LogOut, ChevronRight } from 'lucide-react';
+
+export default function Account() {
+  return (
+    <div>
+      {/* Profile header */}
+      <div className="bg-white rounded-xl shadow-sm p-6 text-center">
+        <div className="w-20 h-20 rounded-full bg-[#E8730A] mx-auto flex items-center justify-center text-white text-3xl font-bold">
+          M
+        </div>
+        <h2 className="text-lg font-bold text-gray-900 mt-3">Manashjyoti Gogoi</h2>
+        <p className="text-sm text-gray-500">+91 87539 38341</p>
+        <div className="mt-2 inline-block px-3 py-1 bg-green-50 text-green-700 text-xs rounded-full font-medium">
+          🟢 Customer
+        </div>
+      </div>
+
+      {/* Menu items */}
+      <div className="mt-4 space-y-2">
+        <div className="bg-white rounded-xl shadow-sm overflow-hidden">
+          <button className="w-full px-4 py-3 flex items-center gap-3 hover:bg-gray-50 transition-colors">
+            <Heart size={20} className="text-[#E8730A]" />
+            <span className="flex-1 text-left text-gray-800 font-medium">My Favorites</span>
+            <ChevronRight size={18} className="text-gray-400" />
+          </button>
+          <div className="border-t border-gray-100" />
+          <button className="w-full px-4 py-3 flex items-center gap-3 hover:bg-gray-50 transition-colors">
+            <ShoppingBag size={20} className="text-[#E8730A]" />
+            <span className="flex-1 text-left text-gray-800 font-medium">My Orders</span>
+            <ChevronRight size={18} className="text-gray-400" />
+          </button>
+          <div className="border-t border-gray-100" />
+          <button className="w-full px-4 py-3 flex items-center gap-3 hover:bg-gray-50 transition-colors">
+            <Settings size={20} className="text-[#E8730A]" />
+            <span className="flex-1 text-left text-gray-800 font-medium">Settings</span>
+            <ChevronRight size={18} className="text-gray-400" />
+          </button>
+        </div>
+
+        <button className="w-full bg-white rounded-xl shadow-sm px-4 py-3 flex items-center gap-3 text-red-500 hover:bg-red-50 transition-colors">
+          <LogOut size={20} />
+          <span className="font-medium">Log Out</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+EOF
+
+# ============================================
+# SERVER INDEX.TS
+# ============================================
+cat > server/index.ts << 'EOF'
+import express from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
+import { config } from 'dotenv';
+
+config();
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+
+// Security middleware
+app.use(helmet());
+app.use(cors({
+  origin: process.env.VITE_APP_URL || 'http://localhost:5173',
+  credentials: true
+}));
+
+// Rate limiting
+const limiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 100
+});
+app.use('/api', limiter);
+
+// Body parsing
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
+
+// Health check
+app.get('/api/health', (req, res) => {
+  res.json({ status: 'ok', timestamp: new Date().toISOString() });
+});
+
+// Mock search endpoint
+app.get('/api/search', (req, res) => {
+  const { q } = req.query;
+  res.json({
+    results: [
+      { id: '1', name: 'Paracetamol 500mg', price: 25, shop_name: 'Sharma Medical Store', distance: '350m', rating: 4.8 },
+      { id: '2', name: 'Paracetamol 500mg', price: 28.50, shop_name: 'Assam Bazaar Pharmacy', distance: '1.2km', rating: 4.5 },
+    ],
+    total: 2,
+    query: q
+  });
+});
+
+// Error handling
+app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+  console.error('Error:', err);
+  res.status(err.status || 500).json({
+    error: err.message || 'Internal server error'
+  });
+});
+
+app.listen(PORT, () => {
+  console.log(`🚀 NearShop server running on port ${PORT}`);
+});
+EOF
+
+# ============================================
+# ENVIRONMENT VARIABLES
+# ============================================
+cat > .env.example << 'EOF'
+# Database
+DATABASE_URL=postgresql://user:password@host:5432/nearshop
+
+# JWT
+JWT_SECRET=your-super-secret-jwt-key-min-32-chars
+JWT_EXPIRES_IN=7d
+
+# Cloudflare R2
+CF_ACCOUNT_ID=your-cloudflare-account-id
+R2_ACCESS_KEY_ID=your-r2-access-key-id
+R2_SECRET_ACCESS_KEY=your-r2-secret-access-key
+R2_BUCKET_NAME=nearshop-media
+R2_PUBLIC_URL=https://pub-XXXXXXXX.r2.dev
+
+# Google Maps
+GOOGLE_MAPS_API_KEY=your-google-maps-api-key
+VITE_GOOGLE_MAPS_API_KEY=your-google-maps-api-key
+
+# App
+VITE_APP_URL=http://localhost:5173
+VITE_WHATSAPP_NUMBER=917002XXXXXX
+
+# Node
+NODE_ENV=development
+PORT=3000
+EOF
+
+# ============================================
+# REPLIT CONFIG
+# ============================================
+cat > .replit << 'EOF'
+run = "npm run dev"
+entrypoint = "server/index.ts"
+[nix]
+channel = "stable-24_05"
+[[ports]]
+localPort = 3000
+externalPort = 3000
+[[ports]]
+localPort = 5173
+externalPort = 3000
+EOF
+
+# ============================================
+# TSCONFIG
+# ============================================
+cat > tsconfig.json << 'EOF'
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "module": "commonjs",
+    "lib": ["ES2020"],
+    "outDir": "./dist",
+    "rootDir": "./",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "resolveJsonModule": true,
+    "moduleResolution": "node",
+    "allowJs": true
+  },
+  "include": ["server/**/*"],
+  "exclude": ["node_modules", "client", "dist"]
+}
+EOF
+
+cat > client/tsconfig.json << 'EOF'
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "useDefineForClassFields": true,
+    "lib": ["ES2020", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true
+  },
+  "include": ["src"],
+  "references": [{ "path": "./tsconfig.node.json" }]
+}
+EOF
+
+cat > client/tsconfig.node.json << 'EOF'
+{
+  "compilerOptions": {
+    "composite": true,
+    "skipLibCheck": true,
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "allowSyntheticDefaultImports": true
+  },
+  "include": ["vite.config.ts"]
+}
+EOF
+
+echo ""
+echo "✅ NearShop Part 1 setup complete!"
+echo ""
+echo "Next steps:"
+echo "1. Run: npm install"
+echo "2. Run: cd client && npm install"
+echo "3. Run: npm run dev"
+echo ""
+echo "The app will be available at http://localhost:5173"
